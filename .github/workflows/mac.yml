@@ -1,0 +1,78 @@
+# Installs Kimberlite on a real Mac with Apple's own chip, from the address that mac.conf names, and uses it.
+name: mac
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ${{ matrix.d }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        d: [macos-26, macos-15]
+    steps:
+      - name: "set up: the check is fetched"
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "set up: the Mac has what the check needs"
+        timeout-minutes: 6
+        run: /bin/bash mac.sh ready
+      - name: "check: the installer runs"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: /bin/bash mac.sh install
+      - name: "check: Kimberlite runs and answers"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: /bin/bash mac.sh runs
+      - name: "check: the user is told from a daimon"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: /bin/bash mac.sh whose
+      - name: "check: commands run and stop"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        run: /bin/bash mac.sh command
+      - name: "check: heavy commands wait for the Mac's memory"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: /bin/bash mac.sh memory
+      - name: "check: a terminal opens"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: /bin/bash mac.sh terminal
+      - name: "check: a crash leaves nothing running"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        run: /bin/bash mac.sh crash
+      - name: "check: a browser opens"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 14
+        run: /bin/bash mac.sh browser
+      - name: "check: a new build comes and a bad one goes"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: /bin/bash mac.sh update
+      - name: what Kimberlite wrote
+        if: failure()
+        timeout-minutes: 1
+        run: /bin/bash mac.sh log
+      - name: all it started is ended
+        if: always()
+        timeout-minutes: 2
+        run: /bin/bash mac.sh end
+  library:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - name: "set up: the check is fetched"
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "check: the library's own tests pass"
+        timeout-minutes: 35
+        run: /bin/bash mac.sh library

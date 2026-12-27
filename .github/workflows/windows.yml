@@ -1,0 +1,123 @@
+# Installs Kimberlite in WSL 2 on a real Windows from its public address, closes the window, waits, and uses it.
+name: windows
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        d: [Ubuntu-24.04, Ubuntu]
+    env:
+      D: ${{ matrix.d }}
+      WSL_UTF8: 1
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: "set up: the check is fetched"
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "set up: Ubuntu is installed in WSL 2"
+        timeout-minutes: 7
+        run: |
+          wsl.exe --install -d $env:D --no-launch; if ($LASTEXITCODE) { exit 1 }
+          wsl.exe -d $env:D -u root --exec bash -c "useradd -m -s /bin/bash tester && printf '\n[user]\ndefault=tester\n' >> /etc/wsl.conf"; if ($LASTEXITCODE) { exit 1 }
+          wsl.exe --terminate $env:D; if ($LASTEXITCODE) { exit 1 }
+          wsl.exe -d $env:D --exec bash -c "for f in check.sh model.py; do tr -d '\r' < `$f > ~/`$f || exit 1; done"; if ($LASTEXITCODE) { exit 1 }
+          "::notice title=windows::$env:D on Windows $([Environment]::OSVersion.Version), $((wsl.exe --version) -join ', ')"
+      - name: "set up: an idle Linux stops by itself"
+        timeout-minutes: 3
+        run: |
+          wsl.exe -d $env:D --exec true
+          if ((wsl.exe --list --running --quiet) -notcontains $env:D) { "::error title=idle::$env:D is not listed though it was just used."; exit 1 }
+          foreach ($i in 1..24) {
+            Start-Sleep 5
+            if ((wsl.exe --list --running --quiet) -notcontains $env:D) { "::notice title=idle::It stopped by itself after about $($i * 5) s."; exit 0 }
+          }
+          "::error title=idle::$env:D still runs after 120 s with nothing in it, so a wait proves nothing."
+          exit 1
+      - name: "check: the installer runs in a window"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          $w = Start-Process conhost.exe "wsl.exe -d $env:D --cd ~ -- bash -c `"bash check.sh install | tee install.said; sleep 900`"" -PassThru
+          "WINDOW=$($w.Id)" >> $env:GITHUB_ENV
+          foreach ($i in 1..84) {
+            Start-Sleep 5
+            wsl.exe -d $env:D --cd '~' --exec test -e install.rc
+            if (!$LASTEXITCODE) { break }
+          }
+          if ($LASTEXITCODE) { "::error title=install::The installer had not ended after 420 s."; exit 1 }
+          wsl.exe -d $env:D --cd '~' --exec cat install.said
+          wsl.exe -d $env:D --cd '~' --exec bash check.sh installed; if ($LASTEXITCODE) { exit 1 }
+      - name: "check: the entry is whole"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        run: |
+          $v = (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).Kimberlite
+          $want = "conhost.exe --headless wsl.exe -d `"$env:D`" --exec sleep infinity"
+          if ($v -cne $want) { "::error title=entry::The entry is [$v], not [$want]."; exit 1 }
+          $up = Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object CommandLine -like '*sleep infinity*'
+          if (!$up) { "::error title=entry::The entry is whole, but no wsl.exe that sleeps was started."; exit 1 }
+      - name: "check: the window is closed and Kimberlite stays up"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          $id = wsl.exe -d $env:D --exec systemctl --user show kimberlite -p InvocationID --value
+          $w = if ($env:WINDOW) { Get-Process -Id $env:WINDOW -ErrorAction SilentlyContinue }
+          if (!$id -or !$w) { "::error title=window::No service [$id] or no window [$env:WINDOW] was there to begin with."; exit 1 }
+          [void]$w.CloseMainWindow()
+          $how = if ($w.WaitForExit(5000)) { 'closed' } else { Stop-Process $w -Force; 'ended by force, as it did not close in 5 s' }
+          # What the window ran would keep Linux up by itself, where its end does not take it along.
+          $left = wsl.exe -d $env:D --exec pkill -c -f 'sleep 900'
+          "::notice title=window::The window was $how, and left $left of its programs, ended now."
+          Start-Sleep 180
+          if ((wsl.exe --list --running --quiet) -notcontains $env:D) { "::error title=window::Linux stopped once the window was closed."; exit 1 }
+          $now = wsl.exe -d $env:D --exec systemctl --user show kimberlite -p InvocationID --value
+          if ($now -cne $id) { "::error title=window::Kimberlite was started again in the wait: [$id] became [$now]."; exit 1 }
+          wsl.exe -d $env:D --cd '~' --exec bash check.sh answers; if ($LASTEXITCODE) { exit 1 }
+      - name: "check: a daimon runs a command"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          wsl.exe -d $env:D --cd '~' --exec bash check.sh ask 42 'echo $((6*7)) > made; cat made'; if ($LASTEXITCODE) { exit 1 }
+      - name: "check: a daimon runs powershell.exe"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          wsl.exe -d $env:D --cd '~' --exec bash check.sh ask Win32NT 'powershell.exe -NoProfile -Command ''[Environment]::OSVersion.Platform'''; if ($LASTEXITCODE) { exit 1 }
+      - name: "check: a terminal opens"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        run: |
+          wsl.exe -d $env:D --cd '~' --exec bash check.sh terminal; if ($LASTEXITCODE) { exit 1 }
+      - name: "check: the entry alone starts Kimberlite"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: |
+          $file, $rest = (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).Kimberlite -split ' ', 2
+          if (!$rest) { "::error title=entry::There is no entry to start."; exit 1 }
+          wsl.exe --shutdown
+          foreach ($i in 1..15) { if ((wsl.exe --list --running --quiet) -notcontains $env:D) { break }; Start-Sleep 2 }
+          if ((wsl.exe --list --running --quiet) -contains $env:D) { "::error title=entry::Linux still ran 30 s after wsl --shutdown."; exit 1 }
+          # By the shell, as at a sign-in: else conhost.exe is given this step's own input and output.
+          [void][Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = $file; Arguments = $rest; UseShellExecute = $true })
+          Start-Sleep 90
+          if ((wsl.exe --list --running --quiet) -notcontains $env:D) { "::error title=entry::Linux does not run 90 s after the entry was started."; exit 1 }
+          $since = wsl.exe -d $env:D --exec systemctl --user show kimberlite -p ActiveEnterTimestamp --value --timestamp=unix
+          $age = if ($since -match '^@(\d+)$') { [long](wsl.exe -d $env:D --exec date +%s) - [long]$Matches[1] } else { 0 }
+          if ($age -lt 45) { "::error title=entry::Kimberlite had run for $age s, so this question started it and not the entry."; exit 1 }
+          wsl.exe -d $env:D --cd '~' --exec bash check.sh answers; if ($LASTEXITCODE) { exit 1 }
+      - name: what Kimberlite wrote
+        if: failure()
+        timeout-minutes: 1
+        run: |
+          $l = wsl.exe -d $env:D --exec journalctl --user -u kimberlite -n 30 --no-pager -o cat
+          "::error title=journal::" + (($l -replace '%', '%25') -join '%0A')
+          exit 0
