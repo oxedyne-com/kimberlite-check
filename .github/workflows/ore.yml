@@ -1,0 +1,32 @@
+# Installs Ore on a clean Linux and a clean Mac from the address in the file `address`, uses it, and takes it off again.
+name: ore
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ${{ matrix.d }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        d: [ubuntu-24.04, ubuntu-22.04, macos-26, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "set up: a login of its own service manager, as at a desk"
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
+      - name: "check: Ore installs, works and goes"
+        run: |
+          [ "$(uname -s)" != Darwin ] || export SHELL=/bin/zsh
+          unset XDG_CONFIG_HOME
+          rc=0; /bin/bash installed.sh "$(cat address)" > rows.txt 2>&1 || rc=$?
+          cat rows.txt
+          k=notice; [ $rc = 0 ] || k=error
+          printf '::%s title=ore exit %s::%s\n' $k $rc "$(perl -0pe 's/%/%25/g; s/\r//g; s/\n/%0A/g' rows.txt | cut -c1-3900)"
+          exit $rc
